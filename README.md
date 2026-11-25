@@ -1,13 +1,14 @@
-# 🦀 crabline
+<p align="center">
+  <img src="assets/crab.svg" width="120" alt="crabline pixel crab">
+</p>
 
-A little pixel crab that lives above your Claude Code prompt and works as a heads-up display.
+<h1 align="center">crabline</h1>
 
-```
- ▐▛███▜▌      ◆ Opus 5.5  main ±3  ctx 42%  84k/200k  $1.23
-▝▜█████▛▘    ████░░░░░░░░ 42% ⚙ Bash: Run tests
-  ▘▘ ▝▝      ████░░░░ ✔ 2/5  ▸ Writing the parser
- [p] pet  [t] theme: claude  [s] style: powerline  [w] widgets  [c] compact
-```
+<p align="center">A little pixel crab that lives above your Claude Code prompt and works as a heads-up display.</p>
+
+<p align="center">
+  <img src="assets/preview.svg" alt="crabline HUD preview: pixel crab beside powerline widgets, context bar, active tools and task progress">
+</p>
 
 ## Install
 
