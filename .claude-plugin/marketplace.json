@@ -1,0 +1,12 @@
+{
+  "name": "crabline",
+  "owner": { "name": "Darren-Dcruz" },
+  "description": "crabline: an interactive pixel crab HUD for Claude Code.",
+  "plugins": [
+    {
+      "name": "crabline",
+      "source": "./",
+      "description": "An interactive pixel crab HUD above the Claude Code prompt."
+    }
+  ]
+}
