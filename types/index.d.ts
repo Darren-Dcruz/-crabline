@@ -1,4 +1,4 @@
-export type WidgetId = 'model' | 'branch' | 'tokens' | 'cost' | 'context'
+export type WidgetId = 'model' | 'branch' | 'tokens' | 'cost' | 'context' | 'limits'
 export type ThemeName = 'claude' | 'ocean' | 'neon' | 'forest' | 'mono'
 export type LineStyle = 'powerline' | 'plain' | 'minimal'
 
@@ -19,6 +19,8 @@ export type TaskItem = {
   status: 'pending' | 'in_progress' | 'completed'
 }
 
+export type RateLimit = { kind: string; pct: number; resetsAt?: string }
+
 export type Hud = {
   model: string
   branch: string
@@ -30,6 +32,7 @@ export type Hud = {
   tools: ActiveTool[]
   agents: RunningAgent[]
   tasks: TaskItem[]
+  limits: RateLimit[]
 }
 
 export type Crab = {

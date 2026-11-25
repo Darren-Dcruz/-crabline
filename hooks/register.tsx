@@ -6,6 +6,7 @@ import type {
   Hud,
   LineStyle,
   Prefs,
+  RateLimit,
   TaskItem,
   ThemeName,
   WidgetId,
@@ -13,7 +14,11 @@ import type {
 
 // ── state ────────────────────────────────────────────────────────────────
 
-const ALL_WIDGETS: WidgetId[] = ['model', 'branch', 'context', 'tokens', 'cost']
+const ALL_WIDGETS: WidgetId[] = ['model', 'branch', 'context', 'limits', 'tokens', 'cost']
+// When the band is too narrow, widgets are dropped in this order; model goes last.
+const DROP_ORDER: WidgetId[] = ['cost', 'tokens', 'branch', 'limits', 'context', 'model']
+// Below this many columns the crab switches to its one-line form by itself.
+const NARROW_COLUMNS = 80
 const THEMES: ThemeName[] = ['claude', 'ocean', 'neon', 'forest', 'mono']
 const STYLES: LineStyle[] = ['powerline', 'plain', 'minimal']
 
@@ -36,6 +41,7 @@ const EMPTY_HUD: Hud = {
   tools: [],
   agents: [],
   tasks: [],
+  limits: [],
 }
 
 const EMPTY_CRAB: Crab = {
@@ -48,10 +54,10 @@ const EMPTY_CRAB: Crab = {
 }
 
 const hud = atom({ plugin: 'crabline', key: 'hud' } as const, EMPTY_HUD, {
-  shape: 'hud-1',
+  shape: 'hud-2',
 })
 const prefs = atom({ plugin: 'crabline', key: 'prefs' } as const, DEFAULT_PREFS, {
-  shape: 'prefs-1',
+  shape: 'prefs-2',
 })
 const crab = atom({ plugin: 'crabline', key: 'crab' } as const, EMPTY_CRAB, {
   shape: 'crab-1',
@@ -69,31 +75,31 @@ type Palette = {
 const PALETTES: Record<ThemeName, Palette> = {
   claude: {
     fg: '#1a1a1a',
-    seg: { model: '#D97757', branch: '#E8A87C', context: '#C15F3C', tokens: '#F0C9A8', cost: '#B5543A' },
+    seg: { model: '#D97757', branch: '#E8A87C', context: '#C15F3C', tokens: '#F0C9A8', cost: '#B5543A', limits: '#E07B5F' },
     shell: '#D97757',
     accent: '#F0C9A8',
   },
   ocean: {
     fg: '#0b1d2a',
-    seg: { model: '#4FC3F7', branch: '#81D4FA', context: '#29B6F6', tokens: '#B3E5FC', cost: '#0288D1' },
+    seg: { model: '#4FC3F7', branch: '#81D4FA', context: '#29B6F6', tokens: '#B3E5FC', cost: '#0288D1', limits: '#4DD0E1' },
     shell: '#4FC3F7',
     accent: '#B3E5FC',
   },
   neon: {
     fg: '#120018',
-    seg: { model: '#FF4FD8', branch: '#B388FF', context: '#00E5FF', tokens: '#76FF03', cost: '#FFEA00' },
+    seg: { model: '#FF4FD8', branch: '#B388FF', context: '#00E5FF', tokens: '#76FF03', cost: '#FFEA00', limits: '#FF9100' },
     shell: '#FF4FD8',
     accent: '#00E5FF',
   },
   forest: {
     fg: '#0f1a0f',
-    seg: { model: '#81C784', branch: '#A5D6A7', context: '#66BB6A', tokens: '#C5E1A5', cost: '#388E3C' },
+    seg: { model: '#81C784', branch: '#A5D6A7', context: '#66BB6A', tokens: '#C5E1A5', cost: '#388E3C', limits: '#AED581' },
     shell: '#81C784',
     accent: '#C5E1A5',
   },
   mono: {
     fg: '#111111',
-    seg: { model: '#E0E0E0', branch: '#BDBDBD', context: '#9E9E9E', tokens: '#D6D6D6', cost: '#8A8A8A' },
+    seg: { model: '#E0E0E0', branch: '#BDBDBD', context: '#9E9E9E', tokens: '#D6D6D6', cost: '#8A8A8A', limits: '#C4C4C4' },
     shell: '#E0E0E0',
     accent: '#BDBDBD',
   },
@@ -151,6 +157,31 @@ const resultText = (ran: unknown): string => {
   return typeof t === 'string' ? t : ''
 }
 
+const LIMIT_LABELS: Record<string, string> = { five_hour: '5h', seven_day: '7d', spend_limit: '$' }
+
+const toLimits = (list: readonly { kind: string; percentUsed: number; resetsAt?: string }[]): RateLimit[] =>
+  list.map(l => ({ kind: l.kind, pct: l.percentUsed, resetsAt: l.resetsAt }))
+
+const limitText = (limits: readonly RateLimit[]): string =>
+  limits.map(l => `${LIMIT_LABELS[l.kind] ?? l.kind} ${Math.round(l.pct)}%`).join(' · ')
+
+// Fit the widgets to the room: drop them in DROP_ORDER until the line fits.
+const fitWidgets = (
+  shown: readonly WidgetId[],
+  text: Record<WidgetId, string>,
+  style: LineStyle,
+  room: number,
+): WidgetId[] => {
+  const pad = style === 'powerline' ? 3 : 3
+  const width = (ws: readonly WidgetId[]) => ws.reduce((n, w) => n + text[w].length + pad, 0)
+  let ws = [...shown]
+  for (const drop of DROP_ORDER) {
+    if (width(ws) <= room || ws.length <= 1) break
+    ws = ws.filter(w => w !== drop)
+  }
+  return ws
+}
+
 // ── data refresh ─────────────────────────────────────────────────────────
 
 const refreshUsage = async ($: EngineInterface) => {
@@ -159,7 +190,8 @@ const refreshUsage = async ($: EngineInterface) => {
   const window = u.context.window
   const percent = u.context.percent ?? (window ? (tokens / window) * 100 : 0)
   const usd = u.cost?.usd ?? 0
-  await update($, hud, hd => ({ ...hd, tokens, window, percent, usd }))
+  const limits = toLimits(u.rateLimits)
+  await update($, hud, hd => ({ ...hd, tokens, window, percent, usd, limits }))
 }
 
 const refreshModel = async ($: EngineInterface) => {
@@ -301,8 +333,18 @@ export const register: Register = on => {
     const tokens = e.context.tokens ?? 0
     const window = e.context.window
     const percent = e.context.percent ?? (window ? (tokens / window) * 100 : 0)
-    const before = (await read($, hud)).percent
-    await update($, hud, hd => ({ ...hd, tokens, window, percent, usd: e.cost?.usd ?? hd.usd }))
+    const prev = await read($, hud)
+    const before = prev.percent
+    const limits = toLimits(e.rateLimits)
+    await update($, hud, hd => ({ ...hd, tokens, window, percent, usd: e.cost?.usd ?? hd.usd, limits }))
+    for (const l of limits) {
+      const was = prev.limits.find(x => x.kind === l.kind)?.pct ?? 0
+      if (was < 90 && l.pct >= 90) {
+        const label = LIMIT_LABELS[l.kind] ?? l.kind
+        await say($, `${label} limit at ${Math.round(l.pct)}%! pace yourself`, 8000)
+        $.ui.toast(`🦀 Your ${label} usage limit is ${Math.round(l.pct)}% used.`)
+      }
+    }
     if (before < 90 && percent >= 90) {
       await say($, 'context almost full! try /compact', 8000)
       $.ui.toast('🦀 Context is over 90% full. Consider /compact.')
@@ -437,7 +479,7 @@ export const register: Register = on => {
     }
     return {
       text:
-        'Usage: /crab theme <name> | style <powerline|plain|minimal> | widgets model,branch,context,tokens,cost | compact | pet | reset\n' +
+        'Usage: /crab theme <name> | style <powerline|plain|minimal> | widgets model,branch,context,limits,tokens,cost | compact | pet | reset\n' +
         'In the band (click it or ctrl+x tab): p pet · t theme · s style · w arrange widgets · c compact',
     }
   })
@@ -462,8 +504,20 @@ export const register: Register = on => {
       context: `ctx ${Math.round(hd.percent)}%`,
       tokens: `${kfmt(hd.tokens)}/${kfmt(hd.window)}`,
       cost: `$${hd.usd.toFixed(2)}`,
+      limits: limitText(hd.limits),
     }
-    const shown = p.order.filter(w => !p.hidden.includes(w))
+    // Fit to the band: one-line form under NARROW_COLUMNS, and widgets dropped
+    // (cost first, model last) until the widget line fits beside the crab.
+    const columns = e.props.bodyColumns
+    const isAutoCompact = !p.isCompact && columns < NARROW_COLUMNS
+    const isCompact = p.isCompact || isAutoCompact
+    const room = columns - (isCompact ? 12 : 14) - (saying && !isCompact ? saying.length + 6 : 0)
+    const shown = fitWidgets(
+      p.order.filter(w => !p.hidden.includes(w) && (w !== 'limits' || hd.limits.length > 0)),
+      segText,
+      p.style,
+      room,
+    )
 
     const widgetLine =
       p.style === 'powerline' ? (
@@ -500,15 +554,17 @@ export const register: Register = on => {
       )
 
     // compact: one line
-    if (p.isCompact) {
+    if (isCompact) {
       return (
         <Box flexDirection="row">
           <Button key="pet" hotkey="p" plain onPress={() => petCrab($)}>
             <Text color={crabColor(hd, pal.shell)} bold>{`▐▛█▜▌${crabMark(hd, working, isPetted).padEnd(2)} `}</Text>
           </Button>
           {widgetLine}
-          <Text> </Text>
-          <Button key="expand" hotkey="c" label="⤢" onPress={() => savePrefs($, x => ({ ...x, isCompact: false }))} />
+          {isAutoCompact ? null : <Text> </Text>}
+          {isAutoCompact ? null : (
+            <Button key="expand" hotkey="c" label="⤢" onPress={() => savePrefs($, x => ({ ...x, isCompact: false }))} />
+          )}
         </Box>
       )
     }

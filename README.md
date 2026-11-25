@@ -34,7 +34,9 @@ In the desktop app: click **+** next to the prompt box → **Plugins** → **Add
 - **Active tools**: what's running right now (`Bash: Run tests`, `Edit: app.ts`).
 - **Subagents**: running agents, shown as `+N` beside the crab.
 - **Task progress**: done/total and the task in progress.
-- **Widgets you can arrange**: model, git branch (with changed-file count), context, tokens, cost.
+- **Usage limits**: how much of your 5-hour and 7-day plan limits you've used (`5h 62% · 7d 31%`), with a warning at 90%. Shown on Claude subscriptions; hidden when there's nothing to report.
+- **Widgets you can arrange**: model, git branch (with changed-file count), context, usage limits, tokens, cost.
+- **Fits any window**: in a narrow terminal the crab shrinks to one line, and widgets drop out (cost first, model last) so nothing gets cut off.
 - **Styles**: `powerline` (needs a [Nerd Font](https://www.nerdfonts.com/)), `plain`, `minimal`.
 - **Themes**: `claude`, `ocean`, `neon`, `forest`, `mono`.
 
@@ -57,7 +59,7 @@ Or use the command:
 ```
 /crab theme ocean
 /crab style plain
-/crab widgets model,branch,cost
+/crab widgets model,branch,limits,cost
 /crab compact
 /crab pet
 /crab reset
