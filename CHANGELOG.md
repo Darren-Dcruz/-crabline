@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.4.1
+- The usage limits reset time is shown in parentheses (`5h 45% (1h02m)`): the `↻` mark drew wide in some fonts and overlapped the next character.
+
 ## 0.4.0
 - **Context forecast**: `~4 turns left`, from how fast the context grew over recent turns; starts over after a compact.
 - **Turn timer**: `⏲ 1m15s` while Claude works, and a toast when a turn over 2 minutes ends.

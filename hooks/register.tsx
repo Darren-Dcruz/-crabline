@@ -219,7 +219,7 @@ const limitText = (limits: readonly RateLimit[], now: number): string =>
   limits
     .map(l => {
       const at = Date.parse(l.resetsAt ?? '')
-      const left = Number.isFinite(at) && at > now ? ` ↻${dur(at - now)}` : ''
+      const left = Number.isFinite(at) && at > now ? ` (${dur(at - now)})` : ''
       return `${LIMIT_LABELS[l.kind] ?? l.kind} ${Math.round(l.pct)}%${left}`
     })
     .join(' · ')

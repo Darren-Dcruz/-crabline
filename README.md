@@ -35,7 +35,7 @@ In the desktop app: click **+** next to the prompt box → **Plugins** → **Add
 - **Active tools**: what's running right now (`Bash: Run tests`, `Edit: app.ts`), and how long the turn has been going (`⏲ 1m15s`). A turn over 2 minutes gets a toast when it ends.
 - **Subagents**: running agents, shown as `+N` beside the crab.
 - **Task progress**: done/total and the task in progress.
-- **Usage limits**: how much of your 5-hour and 7-day plan limits you've used (`5h 62% ↻1h20m · 7d 31%`) and when each one resets, with a warning at 90%. Shown on Claude subscriptions; hidden when there's nothing to report.
+- **Usage limits**: how much of your 5-hour and 7-day plan limits you've used (`5h 62% (1h20m) · 7d 31%`) and when each one resets, with a warning at 90%. Shown on Claude subscriptions; hidden when there's nothing to report.
 - **Session timer**: how long this session has been running (`◷ 42m`).
 - **Lines changed**: uncommitted lines added and removed (`+120 −45`), from `git diff HEAD`. New untracked files aren't counted.
 - **Daily budget**: `/crab budget 5` makes the cost widget show today's spend across all your sessions (`$4.23/$5 today`), warns at 80%, and turns red past it.

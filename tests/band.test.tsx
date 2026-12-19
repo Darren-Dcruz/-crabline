@@ -129,7 +129,7 @@ test('shows the session timer and when a usage limit resets', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /◷/ }))?.text).toContain('◷ 42m')
-  expect((await ui.find({ type: 'Text', text: /5h/ }))?.text).toContain('5h 62% ↻1h20m')
+  expect((await ui.find({ type: 'Text', text: /5h/ }))?.text).toContain('5h 62% (1h20m)')
   await ui.unmount()
 })
 
