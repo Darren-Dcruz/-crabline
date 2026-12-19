@@ -14,14 +14,22 @@ import type {
 
 // ── state ────────────────────────────────────────────────────────────────
 
-const ALL_WIDGETS: WidgetId[] = ['model', 'branch', 'context', 'limits', 'tokens', 'cost', 'time']
+const ALL_WIDGETS: WidgetId[] = ['model', 'branch', 'lines', 'context', 'limits', 'tokens', 'cost', 'time']
 // When the band is too narrow, widgets are dropped in this order; model goes last.
-const DROP_ORDER: WidgetId[] = ['time', 'cost', 'tokens', 'branch', 'limits', 'context', 'model']
+const DROP_ORDER: WidgetId[] = ['time', 'lines', 'cost', 'tokens', 'branch', 'limits', 'context', 'model']
+// With a daily budget set, the cost widget matters more and stays longer.
+const BUDGET_DROP_ORDER: WidgetId[] = ['time', 'lines', 'tokens', 'branch', 'cost', 'limits', 'context', 'model']
 // Below this many columns the crab switches to its one-line form by itself.
 const NARROW_COLUMNS = 80
 // The crab dozes off after this long with nothing happening.
 const SLEEP_MS = 5 * 60_000
-const THEMES: ThemeName[] = ['claude', 'ocean', 'neon', 'forest', 'mono']
+// A main turn longer than this gets a toast when it finishes.
+const LONG_TURN_MS = 2 * 60_000
+// Completed tasks per shell found.
+const TASKS_PER_SHELL = 10
+const HEX = /^#[0-9a-f]{6}$/i
+type BuiltInTheme = Exclude<ThemeName, 'custom'>
+const THEMES: BuiltInTheme[] = ['claude', 'ocean', 'neon', 'forest', 'mono']
 const STYLES: LineStyle[] = ['powerline', 'plain', 'minimal']
 
 const DEFAULT_PREFS: Prefs = {
@@ -31,6 +39,8 @@ const DEFAULT_PREFS: Prefs = {
   style: 'powerline',
   isCompact: false,
   isButtonsHidden: false,
+  custom: [],
+  budget: 0,
 }
 
 const EMPTY_HUD: Hud = {
@@ -46,6 +56,11 @@ const EMPTY_HUD: Hud = {
   tasks: [],
   limits: [],
   startedAt: 0,
+  ctxHistory: [],
+  turnStartedAt: 0,
+  added: 0,
+  removed: 0,
+  today: 0,
 }
 
 const EMPTY_CRAB: Crab = {
@@ -58,16 +73,18 @@ const EMPTY_CRAB: Crab = {
   petUntil: 0,
   lastActive: 0,
   minute: 0,
+  shells: 0,
+  shellTicks: 0,
 }
 
 const hud = atom({ plugin: 'crabline', key: 'hud' } as const, EMPTY_HUD, {
-  shape: 'hud-3',
+  shape: 'hud-4',
 })
 const prefs = atom({ plugin: 'crabline', key: 'prefs' } as const, DEFAULT_PREFS, {
-  shape: 'prefs-3',
+  shape: 'prefs-4',
 })
 const crab = atom({ plugin: 'crabline', key: 'crab' } as const, EMPTY_CRAB, {
-  shape: 'crab-2',
+  shape: 'crab-3',
 })
 
 // ── themes ───────────────────────────────────────────────────────────────
@@ -79,38 +96,59 @@ type Palette = {
   accent: string
 }
 
-const PALETTES: Record<ThemeName, Palette> = {
+const PALETTES: Record<BuiltInTheme, Palette> = {
   claude: {
     fg: '#1a1a1a',
-    seg: { model: '#D97757', branch: '#E8A87C', context: '#C15F3C', tokens: '#F0C9A8', cost: '#B5543A', limits: '#E07B5F', time: '#F5DCC4' },
+    seg: { model: '#D97757', branch: '#E8A87C', context: '#C15F3C', tokens: '#F0C9A8', cost: '#B5543A', limits: '#E07B5F', time: '#F5DCC4', lines: '#CC785C' },
     shell: '#D97757',
     accent: '#F0C9A8',
   },
   ocean: {
     fg: '#0b1d2a',
-    seg: { model: '#4FC3F7', branch: '#81D4FA', context: '#29B6F6', tokens: '#B3E5FC', cost: '#0288D1', limits: '#4DD0E1', time: '#E1F5FE' },
+    seg: { model: '#4FC3F7', branch: '#81D4FA', context: '#29B6F6', tokens: '#B3E5FC', cost: '#0288D1', limits: '#4DD0E1', time: '#E1F5FE', lines: '#26C6DA' },
     shell: '#4FC3F7',
     accent: '#B3E5FC',
   },
   neon: {
     fg: '#120018',
-    seg: { model: '#FF4FD8', branch: '#B388FF', context: '#00E5FF', tokens: '#76FF03', cost: '#FFEA00', limits: '#FF9100', time: '#FFFFFF' },
+    seg: { model: '#FF4FD8', branch: '#B388FF', context: '#00E5FF', tokens: '#76FF03', cost: '#FFEA00', limits: '#FF9100', time: '#FFFFFF', lines: '#64FFDA' },
     shell: '#FF4FD8',
     accent: '#00E5FF',
   },
   forest: {
     fg: '#0f1a0f',
-    seg: { model: '#81C784', branch: '#A5D6A7', context: '#66BB6A', tokens: '#C5E1A5', cost: '#388E3C', limits: '#AED581', time: '#DCEDC8' },
+    seg: { model: '#81C784', branch: '#A5D6A7', context: '#66BB6A', tokens: '#C5E1A5', cost: '#388E3C', limits: '#AED581', time: '#DCEDC8', lines: '#9CCC65' },
     shell: '#81C784',
     accent: '#C5E1A5',
   },
   mono: {
     fg: '#111111',
-    seg: { model: '#E0E0E0', branch: '#BDBDBD', context: '#9E9E9E', tokens: '#D6D6D6', cost: '#8A8A8A', limits: '#C4C4C4', time: '#F5F5F5' },
+    seg: { model: '#E0E0E0', branch: '#BDBDBD', context: '#9E9E9E', tokens: '#D6D6D6', cost: '#8A8A8A', limits: '#C4C4C4', time: '#F5F5F5', lines: '#AFAFAF' },
     shell: '#E0E0E0',
     accent: '#BDBDBD',
   },
 }
+
+const luminance = (hex: string): number => {
+  const n = parseInt(hex.slice(1), 16)
+  return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255
+}
+
+// The custom theme spreads the person's colors over the widgets in turn.
+const paletteOf = (p: Prefs): Palette => {
+  if (p.theme !== 'custom') return PALETTES[p.theme]
+  if (p.custom.length === 0) return PALETTES.claude
+  const c = (i: number) => p.custom[i % p.custom.length] ?? '#D97757'
+  const avg = p.custom.reduce((n, x) => n + luminance(x), 0) / p.custom.length
+  return {
+    fg: avg >= 0.5 ? '#1a1a1a' : '#f5f5f5',
+    seg: Object.fromEntries(ALL_WIDGETS.map((w, i) => [w, c(i)])) as Record<WidgetId, string>,
+    shell: c(0),
+    accent: c(1),
+  }
+}
+
+const themeCycle = (p: Prefs): ThemeName[] => (p.custom.length > 0 ? [...THEMES, 'custom'] : THEMES)
 
 // ── helpers ──────────────────────────────────────────────────────────────
 
@@ -186,18 +224,37 @@ const limitText = (limits: readonly RateLimit[], now: number): string =>
     })
     .join(' · ')
 
+// 42s, 3m05s, then as dur
+const durS = (ms: number): string => {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s}s`
+  return s < 3600 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : dur(ms)
+}
+
+// Turns until the context is full, from how fast it grew over recent turns.
+const turnsLeft = (h: readonly number[]): number | undefined => {
+  const first = h[0]
+  const last = h.at(-1)
+  if (h.length < 3 || first === undefined || last === undefined) return undefined
+  const rate = (last - first) / (h.length - 1)
+  return rate >= 0.5 ? Math.max(0, Math.ceil((100 - last) / rate)) : undefined
+}
+
+const doneCount = (tasks: readonly TaskItem[]): number => tasks.filter(t => t.status === 'completed').length
+
 const allDone = (tasks: readonly TaskItem[]): boolean =>
   tasks.length > 0 && tasks.every(t => t.status === 'completed')
 
-// Fit the widgets to the room: drop them in DROP_ORDER until the line fits.
+// Fit the widgets to the room: drop them in order until the line fits.
 const fitWidgets = (
   shown: readonly WidgetId[],
   text: Record<WidgetId, string>,
   room: number,
+  dropOrder: readonly WidgetId[],
 ): WidgetId[] => {
   const width = (ws: readonly WidgetId[]) => ws.reduce((n, w) => n + text[w].length + 3, 0)
   let ws = [...shown]
-  for (const drop of DROP_ORDER) {
+  for (const drop of dropOrder) {
     if (width(ws) <= room || ws.length <= 1) break
     ws = ws.filter(w => w !== drop)
   }
@@ -214,6 +271,50 @@ const refreshUsage = async ($: EngineInterface) => {
   const usd = u.cost?.usd ?? 0
   const limits = toLimits(u.rateLimits)
   await update($, hud, hd => ({ ...hd, tokens, window, percent, usd, limits, startedAt: u.startedAt }))
+  await trackSpend($)
+}
+
+type Spend = { day: string; sessions: Record<string, number> }
+
+// Today's spend across sessions: each session's cost, keyed by when it began,
+// so a reload or a second report never counts it twice.
+// shortcut: the day is UTC and a session counts in full to the day it is seen
+// in; fine for a soft budget, keep per-day deltas if it must be exact.
+const trackSpend = async ($: EngineInterface) => {
+  const now = await $.clock.now()
+  const hd = await read($, hud)
+  const day = new Date(now).toISOString().slice(0, 10)
+  const saved = (await $.store.get('spend')) as Partial<Spend> | undefined
+  const sessions: Record<string, number> = {}
+  if (saved?.day === day && saved.sessions && typeof saved.sessions === 'object') {
+    for (const [k, v] of Object.entries(saved.sessions)) if (typeof v === 'number' && Number.isFinite(v)) sessions[k] = v
+  }
+  const key = String(hd.startedAt)
+  if (sessions[key] !== hd.usd) {
+    sessions[key] = hd.usd
+    await $.store.set('spend', { day, sessions })
+  }
+  const today = Object.values(sessions).reduce((n, v) => n + v, 0)
+  await update($, hud, x => ({ ...x, today }))
+  const { budget } = await read($, prefs)
+  if (budget <= 0) return
+  if (hd.today < budget && today >= budget) {
+    await say($, 'over budget today! 💸', 8000)
+    $.ui.toast(`🦀 You've spent $${today.toFixed(2)} today, over your $${budget} budget.`)
+  } else if (hd.today < budget * 0.8 && today >= budget * 0.8) {
+    await say($, `80% of today's budget spent`, 8000)
+    $.ui.toast(`🦀 $${today.toFixed(2)} of your $${budget} daily budget spent.`)
+  }
+}
+
+const collectShells = async ($: EngineInterface, gained: number) => {
+  const before = (await read($, crab)).shells
+  const c = await update($, crab, x => {
+    const ticks = x.shellTicks + gained
+    return { ...x, shells: x.shells + Math.floor(ticks / TASKS_PER_SHELL), shellTicks: ticks % TASKS_PER_SHELL }
+  })
+  await $.store.set('shells', { shells: c.shells, shellTicks: c.shellTicks })
+  if (c.shells > before) await cheer($, `found a shell! 🐚×${c.shells}`, 6000)
 }
 
 const refreshModel = async ($: EngineInterface) => {
@@ -225,15 +326,19 @@ const refreshGit = async ($: EngineInterface) => {
   try {
     const b = await $.process.run(['git', 'branch', '--show-current'], { timeoutMs: 3000 })
     if (b.exitCode !== 0) {
-      await update($, hud, hd => ({ ...hd, branch: '', dirty: 0 }))
+      await update($, hud, hd => ({ ...hd, branch: '', dirty: 0, added: 0, removed: 0 }))
       return
     }
     const s = await $.process.run(['git', 'status', '--porcelain'], { timeoutMs: 3000 })
     const dirty = s.exitCode === 0 ? s.stdout.split('\n').filter(l => l.trim()).length : 0
+    const d = await $.process.run(['git', 'diff', '--shortstat', 'HEAD'], { timeoutMs: 3000 })
+    const stat = d.exitCode === 0 ? d.stdout : ''
+    const added = Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0)
+    const removed = Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0)
     const branch = b.stdout.trim() || 'detached'
-    await update($, hud, hd => ({ ...hd, branch, dirty }))
+    await update($, hud, hd => ({ ...hd, branch, dirty, added, removed }))
   } catch {
-    await update($, hud, hd => ({ ...hd, branch: '', dirty: 0 }))
+    await update($, hud, hd => ({ ...hd, branch: '', dirty: 0, added: 0, removed: 0 }))
   }
 }
 
@@ -336,20 +441,29 @@ export const register: Register = on => {
     if (saved && Array.isArray(saved.order)) {
       const order = saved.order.filter((w): w is WidgetId => ALL_WIDGETS.includes(w as WidgetId))
       for (const w of ALL_WIDGETS) if (!order.includes(w)) order.push(w)
+      const custom = Array.isArray(saved.custom) ? saved.custom.filter((x): x is string => typeof x === 'string' && HEX.test(x)) : []
       await update($, prefs, () => ({
         ...DEFAULT_PREFS,
         ...saved,
         order,
         // A stored name this version doesn't know would leave the band without colors.
-        theme: THEMES.includes(saved.theme as ThemeName) ? (saved.theme as ThemeName) : DEFAULT_PREFS.theme,
+        theme:
+          THEMES.includes(saved.theme as BuiltInTheme) || (saved.theme === 'custom' && custom.length > 0)
+            ? (saved.theme as ThemeName)
+            : DEFAULT_PREFS.theme,
         style: STYLES.includes(saved.style as LineStyle) ? (saved.style as LineStyle) : DEFAULT_PREFS.style,
+        custom,
+        budget: typeof saved.budget === 'number' && Number.isFinite(saved.budget) && saved.budget > 0 ? saved.budget : 0,
       }))
     }
+    const shells = (await $.store.get('shells')) as { shells?: unknown; shellTicks?: unknown } | undefined
+    const count = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0)
+    await update($, crab, c => ({ ...c, shells: count(shells?.shells), shellTicks: count(shells?.shellTicks) % TASKS_PER_SHELL }))
 
     await $.command.register({
       name: 'crab',
       description:
-        'Claude crab HUD: /crab theme <claude|ocean|neon|forest|mono> · style <powerline|plain|minimal> · widgets <a,b,c> · compact · buttons · pet · reset',
+        'Claude crab HUD: /crab theme <claude|ocean|neon|forest|mono|custom #hex,…> · style <powerline|plain|minimal> · widgets <a,b,c> · budget <usd|off> · compact · buttons · pet · reset',
     })
 
     await wake($)
@@ -385,6 +499,7 @@ export const register: Register = on => {
     const before = prev.percent
     const limits = toLimits(e.rateLimits)
     await update($, hud, hd => ({ ...hd, tokens, window, percent, usd: e.cost?.usd ?? hd.usd, limits }))
+    await trackSpend($)
     for (const l of limits) {
       const was = prev.limits.find(x => x.kind === l.kind)?.pct ?? 0
       if (was < 90 && l.pct >= 90) {
@@ -404,16 +519,28 @@ export const register: Register = on => {
     if (!e.agentId) {
       isWorking = true
       await wake($)
+      const now = await $.clock.now()
+      await update($, hud, hd => ({ ...hd, turnStartedAt: now }))
     }
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
+    if (e.agentId) return r
     isWorking = false
     await wake($)
     await update($, hud, hd => ({ ...hd, tools: [] }))
     await Promise.all([refreshUsage($), refreshModel($), refreshGit($)])
+    const now = await $.clock.now()
+    const hd = await read($, hud)
+    if (hd.turnStartedAt > 0 && now - hd.turnStartedAt >= LONG_TURN_MS) {
+      $.ui.toast(`🦀 Done after ${durS(now - hd.turnStartedAt)}.`)
+    }
+    // A drop (a /compact) starts the forecast over.
+    const last = hd.ctxHistory.at(-1)
+    const ctxHistory = last !== undefined && hd.percent < last - 1 ? [hd.percent] : [...hd.ctxHistory, hd.percent].slice(-6)
+    await update($, hud, x => ({ ...x, turnStartedAt: 0, ctxHistory }))
     return r
   })
 
@@ -428,7 +555,8 @@ export const register: Register = on => {
 
     try {
       const ran = await next(e)
-      const wasDone = allDone((await read($, hud)).tasks)
+      const tasksBefore = (await read($, hud)).tasks
+      const wasDone = allDone(tasksBefore)
 
       if (tool === 'TodoWrite' && Array.isArray(input.todos)) {
         const todos = input.todos as { content: string; status: TaskItem['status']; activeForm: string }[]
@@ -471,7 +599,10 @@ export const register: Register = on => {
         }))
       }
 
-      if (!wasDone && allDone((await read($, hud)).tasks)) await cheer($, 'all tasks done! ♥', 6000)
+      const tasksAfter = (await read($, hud)).tasks
+      if (!wasDone && allDone(tasksAfter)) await cheer($, 'all tasks done! ♥', 6000)
+      const gained = doneCount(tasksAfter) - doneCount(tasksBefore)
+      if (gained > 0) await collectShells($, gained)
 
       return ran
     } finally {
@@ -500,9 +631,29 @@ export const register: Register = on => {
     const arg = rest.join(' ').trim()
 
     if (sub === 'theme') {
-      if (!THEMES.includes(arg as ThemeName)) return { text: `Themes: ${THEMES.join(', ')}` }
+      if (rest[0] === 'custom') {
+        const colors = rest.slice(1).join(',').split(/[,\s]+/).filter(x => HEX.test(x))
+        const p = await read($, prefs)
+        if (colors.length === 0 && p.custom.length === 0) {
+          return { text: 'Give colors as hex: /crab theme custom #ff7f50,#ffd166,#06d6a0' }
+        }
+        await savePrefs($, x => ({ ...x, theme: 'custom', custom: colors.length > 0 ? colors : x.custom }))
+        return { text: `🦀 Theme: custom (${(colors.length > 0 ? colors : p.custom).join(', ')})` }
+      }
+      if (!THEMES.includes(arg as BuiltInTheme)) return { text: `Themes: ${THEMES.join(', ')}, custom #hex,#hex,…` }
       await savePrefs($, p => ({ ...p, theme: arg as ThemeName }))
       return { text: `🦀 Theme: ${arg}` }
+    }
+    if (sub === 'budget') {
+      const usd = Number(arg.replace(/^\$/, ''))
+      if (arg === 'off' || arg === '0') {
+        await savePrefs($, p => ({ ...p, budget: 0 }))
+        return { text: '🦀 Daily budget off' }
+      }
+      if (!Number.isFinite(usd) || usd <= 0) return { text: 'Usage: /crab budget 5 (USD a day) or /crab budget off' }
+      await savePrefs($, p => ({ ...p, budget: usd }))
+      await trackSpend($)
+      return { text: `🦀 Daily budget: $${usd}` }
     }
     if (sub === 'style') {
       if (!STYLES.includes(arg as LineStyle)) return { text: `Styles: ${STYLES.join(', ')}` }
@@ -537,7 +688,7 @@ export const register: Register = on => {
     }
     return {
       text:
-        'Usage: /crab theme <name> | style <powerline|plain|minimal> | widgets model,branch,context,limits,tokens,cost,time | compact | buttons | pet | reset\n' +
+        'Usage: /crab theme <name> | style <powerline|plain|minimal> | widgets model,branch,lines,context,limits,tokens,cost,time | budget <usd|off> | compact | buttons | pet | reset\n' +
         'In the band (click it or ctrl+x tab): p pet · t theme · s style · w arrange widgets · c compact',
     }
   })
@@ -549,7 +700,9 @@ export const register: Register = on => {
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const [hd, p, c] = await Promise.all([read($, hud), read($, prefs), read($, crab)])
-    const pal = PALETTES[p.theme]
+    const pal = paletteOf(p)
+    const isOverBudget = p.budget > 0 && hd.today >= p.budget
+    const segColor = (w: WidgetId) => (w === 'cost' && isOverBudget ? '#FF5252' : pal.seg[w])
     const now = await $.clock.now()
     const working = e.props.isWorking || isWorking
     const saying = c.saying && now <= c.sayUntil ? c.saying : ''
@@ -562,7 +715,8 @@ export const register: Register = on => {
       branch: hd.branch ? ` ${hd.branch}${hd.dirty ? ` ±${hd.dirty}` : ''}` : ' no git',
       context: `ctx ${Math.round(hd.percent)}%`,
       tokens: `${kfmt(hd.tokens)}/${kfmt(hd.window)}`,
-      cost: `$${hd.usd.toFixed(2)}`,
+      cost: p.budget > 0 ? `$${hd.today.toFixed(2)}/$${p.budget} today` : `$${hd.usd.toFixed(2)}`,
+      lines: `+${hd.added} −${hd.removed}`,
       limits: limitText(hd.limits, now),
       time: `◷ ${dur(now - hd.startedAt)}`,
     }
@@ -573,18 +727,24 @@ export const register: Register = on => {
     const isCompact = p.isCompact || isAutoCompact
     const room = columns - (isCompact ? 12 : 14) - (saying && !isCompact ? saying.length + 6 : 0)
     const shown = fitWidgets(
-      p.order.filter(w => !p.hidden.includes(w) && (w !== 'limits' || hd.limits.length > 0)),
+      p.order.filter(
+        w =>
+          !p.hidden.includes(w) &&
+          (w !== 'limits' || hd.limits.length > 0) &&
+          (w !== 'lines' || hd.added + hd.removed > 0),
+      ),
       segText,
       room,
+      p.budget > 0 ? BUDGET_DROP_ORDER : DROP_ORDER,
     )
 
     const widgetLine =
       p.style === 'powerline' ? (
         <Text>
           {shown.map((w, i) => {
-            const bg = pal.seg[w]
+            const bg = segColor(w)
             const nextW = shown[i + 1]
-            const nextBg = nextW ? pal.seg[nextW] : undefined
+            const nextBg = nextW ? segColor(nextW) : undefined
             return (
               <Text>
                 <Text backgroundColor={bg} color={pal.fg} bold>
@@ -604,7 +764,7 @@ export const register: Register = on => {
           {shown.map((w, i) => (
             <Text>
               {i > 0 && <Text dimColor> │ </Text>}
-              <Text color={pal.seg[w]} bold>{segText[w]}</Text>
+              <Text color={segColor(w)} bold>{segText[w]}</Text>
             </Text>
           ))}
         </Text>
@@ -643,6 +803,8 @@ export const register: Register = on => {
         ? `  🦀×${hd.agents.length} ${hd.agents.map(a => a.type).join(', ')}`
         : ''
 
+    const left = turnsLeft(hd.ctxHistory)
+
     // task line
     const done = hd.tasks.filter(t => t.status === 'completed').length
     const total = hd.tasks.length
@@ -652,7 +814,7 @@ export const register: Register = on => {
     // band actions: a full button row, or icons at the end of the task line
     const actions = [
       { id: 'pet', hotkey: 'p', label: 'pet', icon: '♥', run: () => petCrab($) },
-      { id: 'theme', hotkey: 't', label: `theme: ${p.theme}`, icon: '◐', run: () => savePrefs($, x => ({ ...x, theme: cycle(THEMES, x.theme) })) },
+      { id: 'theme', hotkey: 't', label: `theme: ${p.theme}`, icon: '◐', run: () => savePrefs($, x => ({ ...x, theme: cycle(themeCycle(x), x.theme) })) },
       { id: 'style', hotkey: 's', label: `style: ${p.style}`, icon: '▤', run: () => savePrefs($, x => ({ ...x, style: cycle(STYLES, x.style) })) },
       { id: 'widgets', hotkey: 'w', label: 'widgets', icon: '☰', run: () => update($, crab, x => ({ ...x, isEditing: true })) },
       { id: 'compact', hotkey: 'c', label: 'compact', icon: '⤡', run: () => savePrefs($, x => ({ ...x, isCompact: true })) },
@@ -707,8 +869,12 @@ export const register: Register = on => {
             <Text wrap="truncate-end">
               {ctxBar}
               <Text dimColor>{` ${Math.round(hd.percent)}% `}</Text>
+              {left !== undefined ? (
+                <Text color={left <= 3 ? '#FFC107' : undefined} dimColor={left > 3}>{`~${left} turns left `}</Text>
+              ) : null}
               <Text>{'⚙ '}</Text>
               <Text dimColor={!working && hd.tools.length === 0}>{toolsText}</Text>
+              {working && hd.turnStartedAt > 0 ? <Text dimColor>{` ⏲ ${durS(now - hd.turnStartedAt)}`}</Text> : null}
               <Text color={pal.accent}>{agentsText}</Text>
             </Text>
             <Box flexDirection="row">
@@ -723,6 +889,7 @@ export const register: Register = on => {
               ) : (
                 <Text dimColor>no tasks yet</Text>
               )}
+              {c.shells > 0 ? <Text color={pal.accent}>{`  🐚×${c.shells}`}</Text> : null}
             </Text>
             </Box>
             {iconRow}

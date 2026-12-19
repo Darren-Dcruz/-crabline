@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+- **Context forecast**: `~4 turns left`, from how fast the context grew over recent turns; starts over after a compact.
+- **Turn timer**: `⏲ 1m15s` while Claude works, and a toast when a turn over 2 minutes ends.
+- **Lines changed** widget: uncommitted `+120 −45`.
+- **Daily budget**: `/crab budget 5` tracks today's spend across sessions, warns at 80% and turns red past it.
+- **Shells**: the crab finds a 🐚 every 10 completed tasks, kept across sessions.
+- **Custom theme**: `/crab theme custom #hex,#hex,…`, with light or dark text picked to suit the colors.
+
 ## 0.3.0
 - **Session timer** widget (`◷ 42m`).
 - The usage limits widget shows **when each limit resets** (`5h 62% ↻1h20m`).
