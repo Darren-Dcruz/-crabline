@@ -1,7 +1,7 @@
 {
   "name": "crabline",
-  "version": "0.2.0",
-  "description": "An interactive pixel crab above the Claude Code prompt: context gauge, active tools, subagents, task progress, and arrangeable powerline widgets with themes.",
+  "version": "0.3.0",
+  "description": "An interactive pixel crab above the Claude Code prompt: context gauge, active tools, subagents, task progress, usage limits, a session timer, and arrangeable powerline widgets with themes.",
   "author": { "name": "Darren-Dcruz" },
   "homepage": "https://github.com/Darren-Dcruz/-crabline",
   "repository": "https://github.com/Darren-Dcruz/-crabline",

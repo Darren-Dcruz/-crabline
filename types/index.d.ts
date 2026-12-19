@@ -1,4 +1,4 @@
-export type WidgetId = 'model' | 'branch' | 'tokens' | 'cost' | 'context' | 'limits'
+export type WidgetId = 'model' | 'branch' | 'tokens' | 'cost' | 'context' | 'limits' | 'time'
 export type ThemeName = 'claude' | 'ocean' | 'neon' | 'forest' | 'mono'
 export type LineStyle = 'powerline' | 'plain' | 'minimal'
 
@@ -8,6 +8,7 @@ export type Prefs = {
   theme: ThemeName
   style: LineStyle
   isCompact: boolean
+  isButtonsHidden: boolean
 }
 
 export type ActiveTool = { id: string; tool: string; label: string }
@@ -33,6 +34,7 @@ export type Hud = {
   agents: RunningAgent[]
   tasks: TaskItem[]
   limits: RateLimit[]
+  startedAt: number
 }
 
 export type Crab = {
@@ -42,6 +44,9 @@ export type Crab = {
   pets: number
   isEditing: boolean
   selected: number
+  petUntil: number
+  lastActive: number
+  minute: number
 }
 
 declare module 'claude-code' {

@@ -14,11 +14,13 @@ import type {
 
 // ── state ────────────────────────────────────────────────────────────────
 
-const ALL_WIDGETS: WidgetId[] = ['model', 'branch', 'context', 'limits', 'tokens', 'cost']
+const ALL_WIDGETS: WidgetId[] = ['model', 'branch', 'context', 'limits', 'tokens', 'cost', 'time']
 // When the band is too narrow, widgets are dropped in this order; model goes last.
-const DROP_ORDER: WidgetId[] = ['cost', 'tokens', 'branch', 'limits', 'context', 'model']
+const DROP_ORDER: WidgetId[] = ['time', 'cost', 'tokens', 'branch', 'limits', 'context', 'model']
 // Below this many columns the crab switches to its one-line form by itself.
 const NARROW_COLUMNS = 80
+// The crab dozes off after this long with nothing happening.
+const SLEEP_MS = 5 * 60_000
 const THEMES: ThemeName[] = ['claude', 'ocean', 'neon', 'forest', 'mono']
 const STYLES: LineStyle[] = ['powerline', 'plain', 'minimal']
 
@@ -28,6 +30,7 @@ const DEFAULT_PREFS: Prefs = {
   theme: 'claude',
   style: 'powerline',
   isCompact: false,
+  isButtonsHidden: false,
 }
 
 const EMPTY_HUD: Hud = {
@@ -42,6 +45,7 @@ const EMPTY_HUD: Hud = {
   agents: [],
   tasks: [],
   limits: [],
+  startedAt: 0,
 }
 
 const EMPTY_CRAB: Crab = {
@@ -51,16 +55,19 @@ const EMPTY_CRAB: Crab = {
   pets: 0,
   isEditing: false,
   selected: 0,
+  petUntil: 0,
+  lastActive: 0,
+  minute: 0,
 }
 
 const hud = atom({ plugin: 'crabline', key: 'hud' } as const, EMPTY_HUD, {
-  shape: 'hud-2',
+  shape: 'hud-3',
 })
 const prefs = atom({ plugin: 'crabline', key: 'prefs' } as const, DEFAULT_PREFS, {
-  shape: 'prefs-2',
+  shape: 'prefs-3',
 })
 const crab = atom({ plugin: 'crabline', key: 'crab' } as const, EMPTY_CRAB, {
-  shape: 'crab-1',
+  shape: 'crab-2',
 })
 
 // ── themes ───────────────────────────────────────────────────────────────
@@ -75,31 +82,31 @@ type Palette = {
 const PALETTES: Record<ThemeName, Palette> = {
   claude: {
     fg: '#1a1a1a',
-    seg: { model: '#D97757', branch: '#E8A87C', context: '#C15F3C', tokens: '#F0C9A8', cost: '#B5543A', limits: '#E07B5F' },
+    seg: { model: '#D97757', branch: '#E8A87C', context: '#C15F3C', tokens: '#F0C9A8', cost: '#B5543A', limits: '#E07B5F', time: '#F5DCC4' },
     shell: '#D97757',
     accent: '#F0C9A8',
   },
   ocean: {
     fg: '#0b1d2a',
-    seg: { model: '#4FC3F7', branch: '#81D4FA', context: '#29B6F6', tokens: '#B3E5FC', cost: '#0288D1', limits: '#4DD0E1' },
+    seg: { model: '#4FC3F7', branch: '#81D4FA', context: '#29B6F6', tokens: '#B3E5FC', cost: '#0288D1', limits: '#4DD0E1', time: '#E1F5FE' },
     shell: '#4FC3F7',
     accent: '#B3E5FC',
   },
   neon: {
     fg: '#120018',
-    seg: { model: '#FF4FD8', branch: '#B388FF', context: '#00E5FF', tokens: '#76FF03', cost: '#FFEA00', limits: '#FF9100' },
+    seg: { model: '#FF4FD8', branch: '#B388FF', context: '#00E5FF', tokens: '#76FF03', cost: '#FFEA00', limits: '#FF9100', time: '#FFFFFF' },
     shell: '#FF4FD8',
     accent: '#00E5FF',
   },
   forest: {
     fg: '#0f1a0f',
-    seg: { model: '#81C784', branch: '#A5D6A7', context: '#66BB6A', tokens: '#C5E1A5', cost: '#388E3C', limits: '#AED581' },
+    seg: { model: '#81C784', branch: '#A5D6A7', context: '#66BB6A', tokens: '#C5E1A5', cost: '#388E3C', limits: '#AED581', time: '#DCEDC8' },
     shell: '#81C784',
     accent: '#C5E1A5',
   },
   mono: {
     fg: '#111111',
-    seg: { model: '#E0E0E0', branch: '#BDBDBD', context: '#9E9E9E', tokens: '#D6D6D6', cost: '#8A8A8A', limits: '#C4C4C4' },
+    seg: { model: '#E0E0E0', branch: '#BDBDBD', context: '#9E9E9E', tokens: '#D6D6D6', cost: '#8A8A8A', limits: '#C4C4C4', time: '#F5F5F5' },
     shell: '#E0E0E0',
     accent: '#BDBDBD',
   },
@@ -162,18 +169,33 @@ const LIMIT_LABELS: Record<string, string> = { five_hour: '5h', seven_day: '7d',
 const toLimits = (list: readonly { kind: string; percentUsed: number; resetsAt?: string }[]): RateLimit[] =>
   list.map(l => ({ kind: l.kind, pct: l.percentUsed, resetsAt: l.resetsAt }))
 
-const limitText = (limits: readonly RateLimit[]): string =>
-  limits.map(l => `${LIMIT_LABELS[l.kind] ?? l.kind} ${Math.round(l.pct)}%`).join(' · ')
+// 42m, 1h05m, 2d3h
+const dur = (ms: number): string => {
+  const m = Math.max(0, Math.floor(ms / 60_000))
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  return h < 24 ? `${h}h${String(m % 60).padStart(2, '0')}m` : `${Math.floor(h / 24)}d${h % 24}h`
+}
+
+const limitText = (limits: readonly RateLimit[], now: number): string =>
+  limits
+    .map(l => {
+      const at = Date.parse(l.resetsAt ?? '')
+      const left = Number.isFinite(at) && at > now ? ` ↻${dur(at - now)}` : ''
+      return `${LIMIT_LABELS[l.kind] ?? l.kind} ${Math.round(l.pct)}%${left}`
+    })
+    .join(' · ')
+
+const allDone = (tasks: readonly TaskItem[]): boolean =>
+  tasks.length > 0 && tasks.every(t => t.status === 'completed')
 
 // Fit the widgets to the room: drop them in DROP_ORDER until the line fits.
 const fitWidgets = (
   shown: readonly WidgetId[],
   text: Record<WidgetId, string>,
-  style: LineStyle,
   room: number,
 ): WidgetId[] => {
-  const pad = style === 'powerline' ? 3 : 3
-  const width = (ws: readonly WidgetId[]) => ws.reduce((n, w) => n + text[w].length + pad, 0)
+  const width = (ws: readonly WidgetId[]) => ws.reduce((n, w) => n + text[w].length + 3, 0)
   let ws = [...shown]
   for (const drop of DROP_ORDER) {
     if (width(ws) <= room || ws.length <= 1) break
@@ -191,7 +213,7 @@ const refreshUsage = async ($: EngineInterface) => {
   const percent = u.context.percent ?? (window ? (tokens / window) * 100 : 0)
   const usd = u.cost?.usd ?? 0
   const limits = toLimits(u.rateLimits)
-  await update($, hud, hd => ({ ...hd, tokens, window, percent, usd, limits }))
+  await update($, hud, hd => ({ ...hd, tokens, window, percent, usd, limits, startedAt: u.startedAt }))
 }
 
 const refreshModel = async ($: EngineInterface) => {
@@ -226,24 +248,36 @@ const say = async ($: EngineInterface, text: string, ms = 4000) => {
   await update($, crab, c => ({ ...c, saying: text, sayUntil: now + ms }))
 }
 
+// Arms up with a ♥ for a while: after a pet, or when every task is done.
+const cheer = async ($: EngineInterface, text: string, ms = 4000) => {
+  const now = await $.clock.now()
+  await update($, crab, c => ({ ...c, saying: text, sayUntil: now + ms, petUntil: now + ms, lastActive: now }))
+}
+
+const wake = async ($: EngineInterface) => {
+  const now = await $.clock.now()
+  await update($, crab, c => ({ ...c, lastActive: now }))
+}
+
 const cycle = <T,>(list: readonly T[], cur: T): T => list[(list.indexOf(cur) + 1) % list.length] ?? cur
 
 // ── the crab ─────────────────────────────────────────────────────────────
 
 // Claw'd, drawn in block pixels: arms out when idle, arms up and legs
 // shuffling while Claude works, a mark beside him for his mood.
-const crabMark = (hd: Hud, isWorking: boolean, isPetted: boolean): string => {
+const crabMark = (hd: Hud, isWorking: boolean, isPetted: boolean, isAsleep = false): string => {
   if (isPetted) return '♥'
   if (hd.percent >= 90) return '!!'
   if (hd.percent >= 70) return '?'
   if (hd.agents.length > 0) return `+${hd.agents.length}`
   if (isWorking) return '…'
+  if (isAsleep) return 'zZ'
   return ''
 }
 
-const crabArt = (c: Crab, hd: Hud, isWorking: boolean, isPetted: boolean): string[] => {
+const crabArt = (c: Crab, hd: Hud, isWorking: boolean, isPetted: boolean, isAsleep: boolean): string[] => {
   const alt = c.frame % 2 === 1
-  const mark = crabMark(hd, isWorking, isPetted).padEnd(2)
+  const mark = crabMark(hd, isWorking, isPetted, isAsleep).padEnd(2)
   const armsUp = isPetted || (isWorking && alt)
   const top = armsUp ? '▗▟▛███▜▙▖' : ' ▐▛███▜▌ '
   const mid = armsUp ? ' ▐█████▌ ' : '▝▜█████▛▘'
@@ -259,9 +293,12 @@ const petCrab = async ($: EngineInterface) => {
   const hd = await read($, hud)
   await update($, crab, c => ({ ...c, pets: c.pets + 1, frame: c.frame + 1 }))
   const pets = (await read($, crab)).pets
-  if (hd.percent >= 90) return say($, 'too full to play! /compact please', 6000)
-  if (pets % 10 === 0) return say($, `${pets} pets! you are my favourite human ♥`)
-  return say($, randomLine())
+  if (hd.percent >= 90) {
+    await wake($)
+    return say($, 'too full to play! /compact please', 6000)
+  }
+  if (pets % 10 === 0) return cheer($, `${pets} pets! you are my favourite human ♥`)
+  return cheer($, randomLine())
 }
 
 const moveSelected = async ($: EngineInterface, dir: -1 | 1) => {
@@ -299,15 +336,23 @@ export const register: Register = on => {
     if (saved && Array.isArray(saved.order)) {
       const order = saved.order.filter((w): w is WidgetId => ALL_WIDGETS.includes(w as WidgetId))
       for (const w of ALL_WIDGETS) if (!order.includes(w)) order.push(w)
-      await update($, prefs, () => ({ ...DEFAULT_PREFS, ...saved, order }))
+      await update($, prefs, () => ({
+        ...DEFAULT_PREFS,
+        ...saved,
+        order,
+        // A stored name this version doesn't know would leave the band without colors.
+        theme: THEMES.includes(saved.theme as ThemeName) ? (saved.theme as ThemeName) : DEFAULT_PREFS.theme,
+        style: STYLES.includes(saved.style as LineStyle) ? (saved.style as LineStyle) : DEFAULT_PREFS.style,
+      }))
     }
 
     await $.command.register({
       name: 'crab',
       description:
-        'Claude crab HUD: /crab theme <claude|ocean|neon|forest|mono> · style <powerline|plain|minimal> · widgets <a,b,c> · compact · pet · reset',
+        'Claude crab HUD: /crab theme <claude|ocean|neon|forest|mono> · style <powerline|plain|minimal> · widgets <a,b,c> · compact · buttons · pet · reset',
     })
 
+    await wake($)
     ticker?.cancel()
     try {
     ticker = $.clock.every(500, () => {
@@ -319,6 +364,9 @@ export const register: Register = on => {
         } else if (c.saying && now > c.sayUntil) {
           await update($, crab, x => ({ ...x, saying: '' }))
         }
+        // Once a minute, so the timers and the sleepy crab redraw while idle.
+        const minute = Math.floor(now / 60_000)
+        if (minute !== c.minute) await update($, crab, x => ({ ...x, minute }))
       })()
     })
     } catch {
@@ -353,13 +401,17 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (!e.agentId) isWorking = true
+    if (!e.agentId) {
+      isWorking = true
+      await wake($)
+    }
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
     isWorking = false
+    await wake($)
     await update($, hud, hd => ({ ...hd, tools: [] }))
     await Promise.all([refreshUsage($), refreshModel($), refreshGit($)])
     return r
@@ -376,6 +428,7 @@ export const register: Register = on => {
 
     try {
       const ran = await next(e)
+      const wasDone = allDone((await read($, hud)).tasks)
 
       if (tool === 'TodoWrite' && Array.isArray(input.todos)) {
         const todos = input.todos as { content: string; status: TaskItem['status']; activeForm: string }[]
@@ -417,6 +470,8 @@ export const register: Register = on => {
                 ),
         }))
       }
+
+      if (!wasDone && allDone((await read($, hud)).tasks)) await cheer($, 'all tasks done! ♥', 6000)
 
       return ran
     } finally {
@@ -468,9 +523,12 @@ export const register: Register = on => {
       const p = await savePrefs($, x => ({ ...x, isCompact: !x.isCompact }))
       return { text: `🦀 ${p.isCompact ? 'Compact' : 'Full'} mode` }
     }
+    if (sub === 'buttons') {
+      const p = await savePrefs($, x => ({ ...x, isButtonsHidden: !x.isButtonsHidden }))
+      return { text: `🦀 Buttons ${p.isButtonsHidden ? 'shrunk to icons' : 'shown'}` }
+    }
     if (sub === 'pet') {
-      await update($, crab, c => ({ ...c, pets: c.pets + 1 }))
-      await say($, randomLine())
+      await petCrab($)
       return { text: '🦀 ♥' }
     }
     if (sub === 'reset') {
@@ -479,7 +537,7 @@ export const register: Register = on => {
     }
     return {
       text:
-        'Usage: /crab theme <name> | style <powerline|plain|minimal> | widgets model,branch,context,limits,tokens,cost | compact | pet | reset\n' +
+        'Usage: /crab theme <name> | style <powerline|plain|minimal> | widgets model,branch,context,limits,tokens,cost,time | compact | buttons | pet | reset\n' +
         'In the band (click it or ctrl+x tab): p pet · t theme · s style · w arrange widgets · c compact',
     }
   })
@@ -495,7 +553,8 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const working = e.props.isWorking || isWorking
     const saying = c.saying && now <= c.sayUntil ? c.saying : ''
-    const isPetted = saying !== '' && PET_LINES.includes(saying)
+    const isPetted = now <= c.petUntil
+    const isAsleep = !working && !isPetted && now - c.lastActive > SLEEP_MS
 
     // widget segments
     const segText: Record<WidgetId, string> = {
@@ -504,7 +563,8 @@ export const register: Register = on => {
       context: `ctx ${Math.round(hd.percent)}%`,
       tokens: `${kfmt(hd.tokens)}/${kfmt(hd.window)}`,
       cost: `$${hd.usd.toFixed(2)}`,
-      limits: limitText(hd.limits),
+      limits: limitText(hd.limits, now),
+      time: `◷ ${dur(now - hd.startedAt)}`,
     }
     // Fit to the band: one-line form under NARROW_COLUMNS, and widgets dropped
     // (cost first, model last) until the widget line fits beside the crab.
@@ -515,7 +575,6 @@ export const register: Register = on => {
     const shown = fitWidgets(
       p.order.filter(w => !p.hidden.includes(w) && (w !== 'limits' || hd.limits.length > 0)),
       segText,
-      p.style,
       room,
     )
 
@@ -558,7 +617,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="row">
           <Button key="pet" hotkey="p" plain onPress={() => petCrab($)}>
-            <Text color={crabColor(hd, pal.shell)} bold>{`▐▛█▜▌${crabMark(hd, working, isPetted).padEnd(2)} `}</Text>
+            <Text color={crabColor(hd, pal.shell)} bold>{`▐▛█▜▌${crabMark(hd, working, isPetted, isAsleep).padEnd(2)} `}</Text>
           </Button>
           {widgetLine}
           {isAutoCompact ? null : <Text> </Text>}
@@ -569,7 +628,7 @@ export const register: Register = on => {
       )
     }
 
-    const art = crabArt(c, hd, working, isPetted)
+    const art = crabArt(c, hd, working, isPetted, isAsleep)
 
     // activity line
     const ctxBar = <Text color={ctxColor(hd.percent)}>{bar(hd.percent, 12)}</Text>
@@ -589,6 +648,23 @@ export const register: Register = on => {
     const total = hd.tasks.length
     const current = hd.tasks.find(t => t.status === 'in_progress')
     const taskPct = total ? (done / total) * 100 : 0
+
+    // band actions: a full button row, or icons at the end of the task line
+    const actions = [
+      { id: 'pet', hotkey: 'p', label: 'pet', icon: '♥', run: () => petCrab($) },
+      { id: 'theme', hotkey: 't', label: `theme: ${p.theme}`, icon: '◐', run: () => savePrefs($, x => ({ ...x, theme: cycle(THEMES, x.theme) })) },
+      { id: 'style', hotkey: 's', label: `style: ${p.style}`, icon: '▤', run: () => savePrefs($, x => ({ ...x, style: cycle(STYLES, x.style) })) },
+      { id: 'widgets', hotkey: 'w', label: 'widgets', icon: '☰', run: () => update($, crab, x => ({ ...x, isEditing: true })) },
+      { id: 'compact', hotkey: 'c', label: 'compact', icon: '⤡', run: () => savePrefs($, x => ({ ...x, isCompact: true })) },
+    ]
+    const iconRow =
+      p.isButtonsHidden && !c.isEditing
+        ? actions.map(a => (
+            <Button key={`i-${a.id}`} hotkey={a.hotkey} plain onPress={a.run}>
+              {a.icon}
+            </Button>
+          ))
+        : null
 
     // edit row
     const editRow = c.isEditing ? (
@@ -621,7 +697,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Box flexDirection="row">
           <Button key="crab" plain onPress={() => petCrab($)}>
-            <Text color={crabColor(hd, pal.shell)} bold>{art.join('\n')}</Text>
+            <Text color={crabColor(hd, pal.shell)} bold={!isAsleep} dimColor={isAsleep}>{art.join('\n')}</Text>
           </Button>
           <Box flexDirection="column" flexGrow={1}>
             <Box flexDirection="row">
@@ -635,6 +711,8 @@ export const register: Register = on => {
               <Text dimColor={!working && hd.tools.length === 0}>{toolsText}</Text>
               <Text color={pal.accent}>{agentsText}</Text>
             </Text>
+            <Box flexDirection="row">
+            <Box flexGrow={1}>
             <Text wrap="truncate-end">
               {total > 0 ? (
                 <Text>
@@ -646,17 +724,19 @@ export const register: Register = on => {
                 <Text dimColor>no tasks yet</Text>
               )}
             </Text>
+            </Box>
+            {iconRow}
+            </Box>
           </Box>
         </Box>
-        {editRow ?? (
-          <Box flexDirection="row">
-            <Button key="b-pet" hotkey="p" label="pet" onPress={() => petCrab($)} />
-            <Button key="b-theme" hotkey="t" label={`theme: ${p.theme}`} onPress={() => savePrefs($, x => ({ ...x, theme: cycle(THEMES, x.theme) }))} />
-            <Button key="b-style" hotkey="s" label={`style: ${p.style}`} onPress={() => savePrefs($, x => ({ ...x, style: cycle(STYLES, x.style) }))} />
-            <Button key="b-widgets" hotkey="w" label="widgets" onPress={() => update($, crab, x => ({ ...x, isEditing: true }))} />
-            <Button key="b-compact" hotkey="c" label="compact" onPress={() => savePrefs($, x => ({ ...x, isCompact: true }))} />
-          </Box>
-        )}
+        {editRow ??
+          (iconRow ? null : (
+            <Box flexDirection="row">
+              {actions.map(a => (
+                <Button key={`b-${a.id}`} hotkey={a.hotkey} label={a.label} onPress={a.run} />
+              ))}
+            </Box>
+          ))}
       </Box>
     )
   })
